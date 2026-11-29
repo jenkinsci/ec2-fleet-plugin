@@ -3,6 +3,7 @@ package com.amazon.jenkins.ec2fleet;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.model.Action;
 import hudson.model.Actionable;
+import hudson.model.CauseAction;
 import hudson.model.Executor;
 import hudson.model.ParametersAction;
 import hudson.model.Queue;
@@ -115,7 +116,17 @@ public class EC2FleetAutoResubmitComputerLauncher extends DelegatingComputerLaun
                         }
                     }
                     if (executable instanceof Actionable) {
-                        actions.addAll(((Actionable) executable).getAllActions());
+                        // getAllActions() also returns transient actions that still point at the
+                        // old Run (EditRunAction, RunDisplayAction, ...). Jenkins 2.580+ refuses
+                        // to load a build that saved those. Build-produced actions such as git
+                        // BuildData pile up across resubmits, so copy only what describes the
+                        // queued task. ParametersAction may already have been added above.
+                        for (Action action : ((Actionable) executable).getAllActions()) {
+                            if (action instanceof CauseAction
+                                    || (action instanceof ParametersAction && !actions.contains(action))) {
+                                actions.add(action);
+                            }
+                        }
                     }
                     LOGGER.log(LOG_LEVEL, "RETRIGGERING: " + task + " - WITH ACTIONS: " + actions);
                     Queue.getInstance().schedule2(task, RESCHEDULE_QUIET_PERIOD_SEC, actions);
