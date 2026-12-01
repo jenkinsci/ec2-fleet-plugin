@@ -4,6 +4,8 @@ import hudson.model.Action;
 import hudson.model.Actionable;
 import hudson.model.CauseAction;
 import hudson.model.Executor;
+import hudson.model.FreeStyleBuild;
+import hudson.model.FreeStyleProject;
 import hudson.model.ParametersAction;
 import hudson.model.Queue;
 import hudson.model.Result;
@@ -12,6 +14,7 @@ import hudson.model.TaskListener;
 import hudson.model.queue.SubTask;
 import hudson.slaves.ComputerLauncher;
 import jenkins.model.Jenkins;
+import jenkins.model.queue.AsynchronousExecution;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -206,6 +210,41 @@ class EC2FleetAutoResubmitComputerLauncherTest {
                 .afterDisconnect(computer, taskListener);
         verify(executor1).interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause("i-12"));
         verify(executor2).interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause("i-12"));
+    }
+
+    @Test
+    void afterDisconnect_should_not_interrupt_synchronous_run() {
+        stubFreestyleExecutable();
+        when(executor1.getAsynchronousExecution()).thenReturn(null);
+        when(computer.getExecutors()).thenReturn(Collections.singletonList(executor1));
+
+        new EC2FleetAutoResubmitComputerLauncher(baseComputerLauncher)
+                .afterDisconnect(computer, taskListener);
+
+        verify(executor1, never()).interrupt(any(Result.class), any(EC2ExecutorInterruptionCause.class));
+        verify(queue).schedule2(eq(task1), anyInt(), eq(Collections.emptyList()));
+    }
+
+    @Test
+    void afterDisconnect_should_interrupt_run_parked_in_asynchronous_execution() {
+        stubFreestyleExecutable();
+        when(executor1.getAsynchronousExecution()).thenReturn(mock(AsynchronousExecution.class));
+        when(computer.getExecutors()).thenReturn(Collections.singletonList(executor1));
+
+        new EC2FleetAutoResubmitComputerLauncher(baseComputerLauncher)
+                .afterDisconnect(computer, taskListener);
+
+        verify(executor1).interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause("i-12"));
+        verify(queue).schedule2(eq(task1), anyInt(), eq(Collections.emptyList()));
+    }
+
+    private void stubFreestyleExecutable() {
+        FreeStyleBuild build = mock(FreeStyleBuild.class);
+        FreeStyleProject project = mock(FreeStyleProject.class);
+        doReturn(project).when(build).getParent();
+        doReturn(task1).when((SubTask) project).getOwnerTask();
+        doReturn(Collections.emptyList()).when(build).getAllActions();
+        doReturn(build).when(executor1).getCurrentExecutable();
     }
 
     @Test

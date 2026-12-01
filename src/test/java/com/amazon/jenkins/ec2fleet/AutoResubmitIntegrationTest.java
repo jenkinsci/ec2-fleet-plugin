@@ -191,6 +191,11 @@ class AutoResubmitIntegrationTest extends IntegrationTest {
         j.jenkins.reload();
         FreeStyleProject reloaded = j.jenkins.getItemByFullName(projectName, FreeStyleProject.class);
         assertNotNull(reloaded);
+        // The interrupted build must still be on disk. executor.interrupt during
+        // Run.execute's build.xml write drops it on restart.
+        FreeStyleBuild interrupted = reloaded.getBuildByNumber(1);
+        assertNotNull(interrupted);
+        assertTrue(interrupted.getResult() == Result.FAILURE || interrupted.getResult() == Result.ABORTED);
         FreeStyleBuild reloadedBuild = reloaded.getBuildByNumber(2);
         assertNotNull(reloadedBuild);
         assertEquals(Result.SUCCESS, reloadedBuild.getResult());

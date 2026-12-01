@@ -8,6 +8,7 @@ import hudson.model.Executor;
 import hudson.model.ParametersAction;
 import hudson.model.Queue;
 import hudson.model.Result;
+import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.model.queue.SubTask;
 import hudson.slaves.ComputerLauncher;
@@ -96,7 +97,16 @@ public class EC2FleetAutoResubmitComputerLauncher extends DelegatingComputerLaun
             for (Executor executor : executors) {
                 final Queue.Executable executable = executor.getCurrentExecutable();
                 if (executable != null) {
-                    executor.interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause(computer.getDisplayName()));
+                    // Freestyle builds run on this executor thread, including the final
+                    // build.xml write. Thread.interrupt during that write throws
+                    // ClosedByInterruptException and the build is gone after a restart.
+                    // afterDisconnect is invoked twice back to back, so a one-shot
+                    // "still building" check still interrupts the save.
+                    // Pipeline placeholders are not Runs; a Run parked in
+                    // AsynchronousExecution is interrupted without touching this thread.
+                    if (!(executable instanceof Run) || executor.getAsynchronousExecution() != null) {
+                        executor.interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause(computer.getDisplayName()));
+                    }
 
                     final SubTask subTask = executable.getParent();
                     final Queue.Task task = subTask.getOwnerTask();
