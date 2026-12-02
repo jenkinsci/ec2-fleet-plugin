@@ -2,7 +2,11 @@ package com.amazon.jenkins.ec2fleet;
 
 import hudson.model.Action;
 import hudson.model.Actionable;
+import hudson.model.CauseAction;
 import hudson.model.Executor;
+import hudson.model.FreeStyleBuild;
+import hudson.model.FreeStyleProject;
+import hudson.model.ParametersAction;
 import hudson.model.Queue;
 import hudson.model.Result;
 import hudson.model.Slave;
@@ -10,6 +14,7 @@ import hudson.model.TaskListener;
 import hudson.model.queue.SubTask;
 import hudson.slaves.ComputerLauncher;
 import jenkins.model.Jenkins;
+import jenkins.model.queue.AsynchronousExecution;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.jupiter.api.AfterEach;
@@ -29,7 +34,9 @@ import java.util.Collections;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -206,12 +213,74 @@ class EC2FleetAutoResubmitComputerLauncherTest {
     }
 
     @Test
-    void taskCompleted_should_resubmit_task_with_actions() {
-        when(computer.getExecutors()).thenReturn(Arrays.asList(executor1));
-        // when(executable1.getActions()).thenReturn(Arrays.asList(action1));
+    void afterDisconnect_should_not_interrupt_synchronous_run() {
+        stubFreestyleExecutable();
+        when(executor1.getAsynchronousExecution()).thenReturn(null);
+        when(computer.getExecutors()).thenReturn(Collections.singletonList(executor1));
+
         new EC2FleetAutoResubmitComputerLauncher(baseComputerLauncher)
                 .afterDisconnect(computer, taskListener);
-        verify(queue).schedule2(eq(task1), anyInt(), eq(/* Arrays.asList(action1) */ Collections.emptyList()));
+
+        verify(executor1, never()).interrupt(any(Result.class), any(EC2ExecutorInterruptionCause.class));
+        verify(queue).schedule2(eq(task1), anyInt(), eq(Collections.emptyList()));
+    }
+
+    @Test
+    void afterDisconnect_should_interrupt_run_parked_in_asynchronous_execution() {
+        stubFreestyleExecutable();
+        when(executor1.getAsynchronousExecution()).thenReturn(mock(AsynchronousExecution.class));
+        when(computer.getExecutors()).thenReturn(Collections.singletonList(executor1));
+
+        new EC2FleetAutoResubmitComputerLauncher(baseComputerLauncher)
+                .afterDisconnect(computer, taskListener);
+
+        verify(executor1).interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause("i-12"));
+        verify(queue).schedule2(eq(task1), anyInt(), eq(Collections.emptyList()));
+    }
+
+    private void stubFreestyleExecutable() {
+        FreeStyleBuild build = mock(FreeStyleBuild.class);
+        FreeStyleProject project = mock(FreeStyleProject.class);
+        doReturn(project).when(build).getParent();
+        doReturn(task1).when((SubTask) project).getOwnerTask();
+        doReturn(Collections.emptyList()).when(build).getAllActions();
+        doReturn(build).when(executor1).getCurrentExecutable();
+    }
+
+    @Test
+    void taskCompleted_should_resubmit_only_cause_and_parameter_actions() {
+        CauseAction cause = mock(CauseAction.class);
+        ParametersAction parameters = mock(ParametersAction.class);
+        Action transientAction = mock(Action.class);
+        doReturn(Arrays.asList(cause, parameters, transientAction)).when(executable1).getAllActions();
+        when(computer.getExecutors()).thenReturn(Arrays.asList(executor1));
+
+        new EC2FleetAutoResubmitComputerLauncher(baseComputerLauncher)
+                .afterDisconnect(computer, taskListener);
+
+        // Transient actions (and other build-produced actions) must not be scheduled.
+        // They are persisted on the new build and, when they still point at the old Run,
+        // Jenkins 2.580+ refuses to load that build.
+        verify(queue).schedule2(eq(task1), anyInt(), eq(Arrays.asList(cause, parameters)));
+        verifyNoMoreInteractions(queue);
+    }
+
+    @Test
+    void taskCompleted_should_not_duplicate_workflow_parameters_or_copy_other_actions() {
+        CauseAction cause = mock(CauseAction.class);
+        ParametersAction parameters = mock(ParametersAction.class);
+        Action transientAction = mock(Action.class);
+        when(executor1.getCurrentExecutable()).thenReturn(workflowRun);
+        when(workflowRun.getParent()).thenReturn(workflowJob);
+        when(workflowJob.getOwnerTask()).thenReturn(workflowJob);
+        when(workflowRun.getActions(any())).thenReturn(Collections.singletonList(parameters));
+        doReturn(Arrays.asList(parameters, cause, transientAction)).when(workflowRun).getAllActions();
+        when(computer.getExecutors()).thenReturn(Arrays.asList(executor1));
+
+        new EC2FleetAutoResubmitComputerLauncher(baseComputerLauncher)
+                .afterDisconnect(computer, taskListener);
+
+        verify(queue).schedule2(eq(workflowJob), anyInt(), eq(Arrays.asList(parameters, cause)));
         verifyNoMoreInteractions(queue);
     }
 

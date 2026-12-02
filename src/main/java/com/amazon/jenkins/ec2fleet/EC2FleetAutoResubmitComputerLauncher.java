@@ -3,10 +3,12 @@ package com.amazon.jenkins.ec2fleet;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.model.Action;
 import hudson.model.Actionable;
+import hudson.model.CauseAction;
 import hudson.model.Executor;
 import hudson.model.ParametersAction;
 import hudson.model.Queue;
 import hudson.model.Result;
+import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.model.queue.SubTask;
 import hudson.slaves.ComputerLauncher;
@@ -95,7 +97,16 @@ public class EC2FleetAutoResubmitComputerLauncher extends DelegatingComputerLaun
             for (Executor executor : executors) {
                 final Queue.Executable executable = executor.getCurrentExecutable();
                 if (executable != null) {
-                    executor.interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause(computer.getDisplayName()));
+                    // Freestyle builds run on this executor thread, including the final
+                    // build.xml write. Thread.interrupt during that write throws
+                    // ClosedByInterruptException and the build is gone after a restart.
+                    // afterDisconnect is invoked twice back to back, so a one-shot
+                    // "still building" check still interrupts the save.
+                    // Pipeline placeholders are not Runs; a Run parked in
+                    // AsynchronousExecution is interrupted without touching this thread.
+                    if (!(executable instanceof Run) || executor.getAsynchronousExecution() != null) {
+                        executor.interrupt(Result.ABORTED, new EC2ExecutorInterruptionCause(computer.getDisplayName()));
+                    }
 
                     final SubTask subTask = executable.getParent();
                     final Queue.Task task = subTask.getOwnerTask();
@@ -115,7 +126,17 @@ public class EC2FleetAutoResubmitComputerLauncher extends DelegatingComputerLaun
                         }
                     }
                     if (executable instanceof Actionable) {
-                        actions.addAll(((Actionable) executable).getAllActions());
+                        // getAllActions() also returns transient actions that still point at the
+                        // old Run (EditRunAction, RunDisplayAction, ...). Jenkins 2.580+ refuses
+                        // to load a build that saved those. Build-produced actions such as git
+                        // BuildData pile up across resubmits, so copy only what describes the
+                        // queued task. ParametersAction may already have been added above.
+                        for (Action action : ((Actionable) executable).getAllActions()) {
+                            if (action instanceof CauseAction
+                                    || (action instanceof ParametersAction && !actions.contains(action))) {
+                                actions.add(action);
+                            }
+                        }
                     }
                     LOGGER.log(LOG_LEVEL, "RETRIGGERING: " + task + " - WITH ACTIONS: " + actions);
                     Queue.getInstance().schedule2(task, RESCHEDULE_QUIET_PERIOD_SEC, actions);

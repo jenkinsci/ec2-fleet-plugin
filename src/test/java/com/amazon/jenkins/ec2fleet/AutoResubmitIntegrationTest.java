@@ -4,6 +4,10 @@ import com.amazon.jenkins.ec2fleet.aws.EC2Api;
 import com.amazon.jenkins.ec2fleet.fleet.EC2Fleet;
 import com.amazon.jenkins.ec2fleet.fleet.EC2Fleets;
 import hudson.Functions;
+import hudson.model.Action;
+import hudson.model.Cause;
+import hudson.model.CauseAction;
+import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.Node;
 import hudson.model.ParametersAction;
@@ -16,17 +20,22 @@ import hudson.model.queue.QueueTaskFuture;
 import hudson.slaves.OfflineCause;
 import hudson.tasks.BatchFile;
 import hudson.tasks.Shell;
+import jenkins.model.TransientActionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.jvnet.hudson.test.TestExtension;
 import org.mockito.Mockito;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.*;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -141,7 +150,9 @@ class AutoResubmitIntegrationTest extends IntegrationTest {
          */
         project.getBuildersList().add(Functions.isWindows() ? new BatchFile("Ping -n %number% 127.0.0.1 > nul") : new Shell("sleep ${number}"));
 
-        rs.add(project.scheduleBuild2(0, new ParametersAction(new StringParameterValue("number", "30"))));
+        rs.add(project.scheduleBuild2(0,
+                new ParametersAction(new StringParameterValue("number", "30")),
+                new CauseAction(new Cause.UserIdCause("tester"))));
 
         triggerSuggestReviewNow();
         assertAtLeastOneNode();
@@ -160,10 +171,72 @@ class AutoResubmitIntegrationTest extends IntegrationTest {
         assertQueueAndNodesIdle(node);
 
         assertEquals(1, j.jenkins.getProjects().size());
-        assertEquals(Result.SUCCESS, j.jenkins.getProjects().get(0).getLastBuild().getResult());
-        assertEquals(2, j.jenkins.getProjects().get(0).getBuilds().size());
+        FreeStyleBuild resubmitted = project.getLastBuild();
+        assertEquals(Result.SUCCESS, resubmitted.getResult());
+        assertEquals(2, project.getBuilds().size());
+        assertEquals("30", resubmitted.getAction(ParametersAction.class).getParameter("number").getValue());
+        Cause.UserIdCause cause = resubmitted.getAction(CauseAction.class).findCause(Cause.UserIdCause.class);
+        assertNotNull(cause);
+        assertEquals("tester", cause.getUserId());
+
+        // The factory still contributes OldRunAction, but resubmit must not persist it.
+        // Persisting a transient action that points at the previous Run is what Jenkins
+        // 2.580+ refuses to load.
+        assertTrue(resubmitted.getAllActions().stream().anyMatch(OldRunAction.class::isInstance));
+        assertTrue(resubmitted.getActions().stream().noneMatch(OldRunAction.class::isInstance));
+
+        // Jenkins 2.580+ refuses to load a build that saved a transient action
+        // still pointing at the previous Run. Reloading here keeps that regression covered.
+        String projectName = project.getFullName();
+        j.jenkins.reload();
+        FreeStyleProject reloaded = j.jenkins.getItemByFullName(projectName, FreeStyleProject.class);
+        assertNotNull(reloaded);
+        // The interrupted build must still be on disk. executor.interrupt during
+        // Run.execute's build.xml write drops it on restart.
+        FreeStyleBuild interrupted = reloaded.getBuildByNumber(1);
+        assertNotNull(interrupted);
+        assertTrue(interrupted.getResult() == Result.FAILURE || interrupted.getResult() == Result.ABORTED);
+        FreeStyleBuild reloadedBuild = reloaded.getBuildByNumber(2);
+        assertNotNull(reloadedBuild);
+        assertEquals(Result.SUCCESS, reloadedBuild.getResult());
+        assertEquals("30", reloadedBuild.getAction(ParametersAction.class).getParameter("number").getValue());
+        assertTrue(reloadedBuild.getActions().stream().noneMatch(OldRunAction.class::isInstance));
 
         cancelTasks(rs);
+    }
+
+    /**
+     * Stand-in for core/plugin transient actions such as {@code EditRunAction}
+     * and display-url-api {@code RunDisplayAction}.
+     */
+    public static class OldRunAction implements Action {
+        @Override
+        public String getIconFileName() {
+            return null;
+        }
+
+        @Override
+        public String getDisplayName() {
+            return "old run";
+        }
+
+        @Override
+        public String getUrlName() {
+            return null;
+        }
+    }
+
+    @TestExtension("should_successfully_resubmit_parametrized_task")
+    public static class OldRunActionFactory extends TransientActionFactory<FreeStyleBuild> {
+        @Override
+        public Class<FreeStyleBuild> type() {
+            return FreeStyleBuild.class;
+        }
+
+        @Override
+        public Collection<? extends Action> createFor(FreeStyleBuild target) {
+            return Collections.singletonList(new OldRunAction());
+        }
     }
 
     @Test
