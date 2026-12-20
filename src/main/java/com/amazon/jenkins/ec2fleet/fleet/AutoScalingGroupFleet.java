@@ -87,9 +87,11 @@ public class AutoScalingGroupFleet implements EC2Fleet {
                 .map(MixedInstancesPolicy::launchTemplate)
                 .map(LaunchTemplate::overrides)
                 .map(overrides -> overrides.stream()
-                        .filter(o -> o.weightedCapacity() != null)
-                        .collect(Collectors.toMap(LaunchTemplateOverrides::instanceType,
-                                override -> Double.parseDouble(override.weightedCapacity()))))
+                        .filter(o -> o.instanceType() != null && o.weightedCapacity() != null)
+                        .collect(Collectors.toMap(
+                                LaunchTemplateOverrides::instanceType,
+                                override -> Double.parseDouble(override.weightedCapacity()),
+                                Math::max)))
                 .orElse(Collections.emptyMap());
 
         return new FleetStateStats(

@@ -327,6 +327,60 @@ class AutoScalingGroupFleetTest {
         }
     }
 
+    @Test
+    void getFleetStatesWithDuplicateInstanceTypeOverrides() {
+        mockedJenkins.when(Jenkins::get).thenReturn(jenkins);
+        mockedAWSCredentialsHelper.when(() -> AWSCredentialsHelper.getCredentials(CREDS_ID, jenkins)).thenReturn(amazonWebServicesCredentials);
+        try (MockedStatic<AutoScalingClient> mockedStatic = mockStatic(AutoScalingClient.class)) {
+            AutoScalingClient clientMock = mockClient(mockedStatic);
+
+            // the same instance type can be listed more than once, e.g. with different launch templates,
+            // and attribute-based overrides have no instance type at all
+            final AutoScalingGroup asg = AutoScalingGroup.builder()
+                    .autoScalingGroupName(ASG_NAME)
+                    .desiredCapacity(2)
+                    .mixedInstancesPolicy(MixedInstancesPolicy.builder()
+                            .launchTemplate(LaunchTemplate.builder()
+                                    .overrides(
+                                            LaunchTemplateOverrides.builder()
+                                                    .instanceType("t3.small")
+                                                    .weightedCapacity("1")
+                                            .build(),
+                                            LaunchTemplateOverrides.builder()
+                                                    .instanceType("t3.large")
+                                                    .weightedCapacity("2")
+                                            .build(),
+                                            LaunchTemplateOverrides.builder()
+                                                    .instanceType("t3.large")
+                                                    .weightedCapacity("4")
+                                            .build(),
+                                            LaunchTemplateOverrides.builder()
+                                                    .instanceType("t3.large")
+                                                    .weightedCapacity("1")
+                                            .build(),
+                                            LaunchTemplateOverrides.builder()
+                                                    .weightedCapacity("3")
+                                            .build()
+                                    )
+                                    .build()
+                            )
+                            .build()
+                    )
+                    .instances(Collections.singleton(Instance.builder().instanceId("i-123")
+                            .build()))
+                    .build();
+            when(clientMock.describeAutoScalingGroups(any(DescribeAutoScalingGroupsRequest.class)))
+                    .thenReturn(DescribeAutoScalingGroupsResponse.builder().autoScalingGroups(asg).build());
+
+            final Map<String, Double> expectedWeights = new LinkedHashMap<>();
+            expectedWeights.put("t3.small", 1d);
+            expectedWeights.put("t3.large", 4d);
+
+            final FleetStateStats result = new AutoScalingGroupFleet().getState(CREDS_ID, REGION, ENDPOINT, ASG_NAME);
+            assertEquals(expectedWeights, result.getInstanceTypeWeights());
+        }
+    }
+
     private AutoScalingClient mockClient(MockedStatic<AutoScalingClient> mockedStatic) {
         AutoScalingClientBuilder builderMock = Mockito.mock(AutoScalingClientBuilder.class, Mockito.RETURNS_SELF);
         AutoScalingClient clientMock = Mockito.mock(AutoScalingClient.class);
