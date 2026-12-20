@@ -1489,6 +1489,72 @@ class EC2FleetCloudTest {
     }
 
     @Test
+    void update_shouldNotFailForExistingNodeWhenLabelStringIsNull() throws IOException {
+        // given
+        when(ec2Api.connect(any(String.class), any(String.class), anyString())).thenReturn(amazonEC2);
+
+        final HashMap<String, Instance> instanceIdMap = new HashMap<>();
+        instanceIdMap.put("i-0", Instance.builder().instanceId("i-0").build());
+        when(ec2Api.describeInstances(any(Ec2Client.class), any(Set.class))).thenReturn(instanceIdMap);
+
+        Mockito.when(ec2Fleet.getState(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new FleetStateStats(
+                        "fleetId",
+                        1,
+                        FleetStateStats.State.active(),
+                        Collections.singleton("i-0"),
+                        Collections.emptyMap()));
+
+        // labelString is optional in JCasC and may be null
+        EC2FleetCloud fleetCloud = new EC2FleetCloud(
+                "TestCloud",
+                "credId",
+                null,
+                "region",
+                "",
+                "fleetId",
+                null,
+                null,
+                Mockito.mock(ComputerConnector.class),
+                false,
+                false,
+                0,
+                0,
+                1,
+                0,
+                1,
+                false,
+                false,
+                "-1",
+                false,
+                0,
+                0,
+                10,
+                false,
+                false,
+                noScaling);
+
+        final EC2FleetNode node = mock(EC2FleetNode.class);
+        when(node.getNodeName()).thenReturn("i-0");
+        when(node.getCloud()).thenReturn(fleetCloud);
+        when(node.getLabelString()).thenReturn("");
+        when(jenkins.getNodes()).thenReturn(Collections.singletonList(node));
+        when(jenkins.getNode("i-0")).thenReturn(node);
+
+        // when
+        FleetStateStats stats = fleetCloud.update();
+
+        // then
+        assertEquals(1, stats.getNumActive());
+        verify(node, never()).setLabelString(any());
+
+        // a node that still has an old label gets it cleared
+        when(node.getLabelString()).thenReturn("old");
+        fleetCloud.update();
+        verify(node).setLabelString("");
+    }
+
+    @Test
     void update_shouldTagNewNodesBeforeAdding() throws IOException {
         // given
         when(ec2Api.connect(any(String.class), any(String.class), anyString())).thenReturn(amazonEC2);
