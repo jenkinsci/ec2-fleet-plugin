@@ -807,10 +807,11 @@ public class EC2FleetCloud extends AbstractEC2FleetCloud {
                 continue;
             }
 
-            if (!labelString.equals(node.getLabelString())) {
+            final String effectiveLabel = StringUtils.defaultString(labelString);
+            if (!effectiveLabel.equals(node.getLabelString())) {
                 try {
-                    info("Updating label on node '%s' to \"%s\".", instanceId, labelString);
-                    node.setLabelString(labelString);
+                    info("Updating label on node '%s' to \"%s\".", instanceId, effectiveLabel);
+                    node.setLabelString(effectiveLabel);
                 } catch (final Exception ex) {
                     warning(ex, "Failed to set label on node '%s': ", instanceId, ex.toString());
                 }
